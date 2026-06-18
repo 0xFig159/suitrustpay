@@ -11,6 +11,8 @@ import type {
 } from "@suitrustpay/shared";
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8787";
+const apiKey = import.meta.env.VITE_API_KEY ?? "sk_test_hackathon";
+const authHeaders = { Authorization: `Bearer ${apiKey}` };
 
 export async function getCheckoutConfig(): Promise<{
   settlementCurrency: "USDC";
@@ -27,7 +29,7 @@ export async function createDemoOrder(): Promise<Order> {
     amount: 1,
     currency: "USDC",
     protectionWindow: "15m",
-    metadata: { source: "checkout-home", product: "Sui Overflow demo" },
+    metadata: { source: "checkout-home", product: "USDC escrow demo" },
   });
 }
 
@@ -52,14 +54,14 @@ export async function createDispute(input: CreateDisputeInput): Promise<Dispute>
 }
 
 async function get<T>(path: string): Promise<T> {
-  const response = await fetch(`${apiBaseUrl}${path}`);
+  const response = await fetch(`${apiBaseUrl}${path}`, { headers: authHeaders });
   return parse<T>(response);
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {
   const response = await fetch(`${apiBaseUrl}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { ...authHeaders, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
   return parse<T>(response);

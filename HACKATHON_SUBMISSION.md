@@ -20,6 +20,7 @@ Recommended secondary narrative: **Walrus** evidence layer
 
 - Full submission: [docs/hackathon/submission.md](docs/hackathon/submission.md)
 - Demo script: [docs/hackathon/demo-script.md](docs/hackathon/demo-script.md)
+- Testnet runbook: [docs/hackathon/testnet-runbook.md](docs/hackathon/testnet-runbook.md)
 - Pitch outline: [docs/hackathon/pitch-outline.md](docs/hackathon/pitch-outline.md)
 - Judge notes: [docs/hackathon/judge-notes.md](docs/hackathon/judge-notes.md)
 - Chinese copy: [docs/hackathon/chinese-copy.md](docs/hackathon/chinese-copy.md)

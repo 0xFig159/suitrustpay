@@ -60,6 +60,38 @@ export const quoteRequestSchema = z.object({
   payer: z.string().optional(),
 });
 
+export const dexProviderSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  kind: z.enum(["mock", "aggregator", "direct-pool"]),
+});
+
+export const routeLegSchema = z.object({
+  protocol: z.string(),
+  poolId: z.string(),
+  fromToken: tokenSymbolSchema,
+  toToken: tokenSymbolSchema,
+  expectedInput: z.string(),
+  expectedOutput: z.string(),
+  feeBps: z.number().int().nonnegative(),
+});
+
+export const executionPlanStepSchema = z.object({
+  kind: z.enum(["take-input", "swap", "escrow", "receipt", "index"]),
+  label: z.string(),
+  module: z.string().optional(),
+});
+
+export const dexRouteSchema = z.object({
+  id: z.string(),
+  provider: dexProviderSchema,
+  legs: z.array(routeLegSchema),
+  path: z.array(tokenSymbolSchema),
+  priceImpactBps: z.number().int().nonnegative(),
+  estimatedGasMist: z.string(),
+  executionPlan: z.array(executionPlanStepSchema),
+});
+
 export const quoteSchema = z.object({
   id: z.string(),
   orderId: z.string(),
@@ -70,6 +102,11 @@ export const quoteSchema = z.object({
   minimumOutput: z.string(),
   slippageBps: z.number(),
   route: z.array(z.string()),
+  routePlan: dexRouteSchema,
+  provider: dexProviderSchema,
+  priceImpactBps: z.number().int().nonnegative(),
+  estimatedGasMist: z.string(),
+  executionPlan: z.array(executionPlanStepSchema),
   expiresAt: z.string(),
   gasSponsored: z.boolean(),
 });
@@ -84,6 +121,10 @@ export const paymentIntentSchema = z.object({
   transactionBytes: z.string(),
   transactionKind: z.literal("sui-transaction-json").default("sui-transaction-json"),
   moveCalls: z.array(z.string()).default([]),
+  provider: dexProviderSchema,
+  priceImpactBps: z.number().int().nonnegative(),
+  estimatedGasMist: z.string(),
+  executionPlan: z.array(executionPlanStepSchema),
 });
 
 export const confirmPaymentSchema = z.object({
@@ -158,6 +199,28 @@ export const submitEvidenceSchema = z.object({
   storageCost: z.string(),
 });
 
+export const walrusUploadSchema = z.object({
+  disputeId: z.string().optional(),
+  submitter: z.string(),
+  fileName: z.string().default("evidence.json"),
+  contentType: z.string().default("application/json"),
+  content: z.string().min(1),
+  epochs: z.number().int().min(1).max(53).default(2),
+});
+
+export const walrusUploadResultSchema = z.object({
+  blobId: z.string(),
+  blobObjectId: z.string().optional(),
+  endEpoch: z.number().optional(),
+  cost: z.string(),
+  contentHash: z.string(),
+  size: z.number(),
+  publisherUrl: z.string().url(),
+  aggregatorUrl: z.string().url(),
+  readUrl: z.string().url(),
+  raw: z.unknown(),
+});
+
 export const startVotingSchema = z.object({
   disputeId: z.string(),
 });
@@ -170,6 +233,14 @@ export const castVoteSchema = z.object({
 
 export const resolveDisputeSchema = z.object({
   disputeId: z.string(),
+});
+
+export const addToBlacklistSchema = z.object({
+  address: z.string().regex(/^0x[a-fA-F0-9]{1,64}$/, "Invalid Sui address format"),
+});
+
+export const removeFromBlacklistSchema = z.object({
+  address: z.string().regex(/^0x[a-fA-F0-9]{1,64}$/, "Invalid Sui address format"),
 });
 
 export const reputationProfileSchema = z.object({
@@ -199,6 +270,10 @@ export type Merchant = z.infer<typeof merchantSchema>;
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;
 export type Order = z.infer<typeof orderSchema>;
 export type QuoteRequest = z.infer<typeof quoteRequestSchema>;
+export type DexProvider = z.infer<typeof dexProviderSchema>;
+export type RouteLeg = z.infer<typeof routeLegSchema>;
+export type ExecutionPlanStep = z.infer<typeof executionPlanStepSchema>;
+export type DexRoute = z.infer<typeof dexRouteSchema>;
 export type Quote = z.infer<typeof quoteSchema>;
 export type PaymentIntent = z.infer<typeof paymentIntentSchema>;
 export type ConfirmPaymentInput = z.infer<typeof confirmPaymentSchema>;
@@ -208,11 +283,15 @@ export type Evidence = z.infer<typeof evidenceSchema>;
 export type Dispute = z.infer<typeof disputeSchema>;
 export type CreateDisputeInput = z.infer<typeof createDisputeSchema>;
 export type SubmitEvidenceInput = z.infer<typeof submitEvidenceSchema>;
+export type WalrusUploadInput = z.infer<typeof walrusUploadSchema>;
+export type WalrusUploadResult = z.infer<typeof walrusUploadResultSchema>;
 export type StartVotingInput = z.infer<typeof startVotingSchema>;
 export type CastVoteInput = z.infer<typeof castVoteSchema>;
 export type ResolveDisputeInput = z.infer<typeof resolveDisputeSchema>;
 export type ReputationProfile = z.infer<typeof reputationProfileSchema>;
 export type WebhookEvent = z.infer<typeof webhookEventSchema>;
+export type AddToBlacklistInput = z.infer<typeof addToBlacklistSchema>;
+export type RemoveFromBlacklistInput = z.infer<typeof removeFromBlacklistSchema>;
 
 export const supportedTokens: TokenSymbol[] = ["SUI", "USDC", "WAL", "CETUS", "DEEP", "NS"];
 

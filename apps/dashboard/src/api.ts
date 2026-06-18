@@ -14,6 +14,8 @@ import type {
 } from "@suitrustpay/shared";
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8787";
+const apiKey = import.meta.env.VITE_API_KEY ?? "sk_test_hackathon";
+const authHeaders = { Authorization: `Bearer ${apiKey}` };
 
 export interface DashboardSummary {
   merchant: Merchant;
@@ -30,7 +32,7 @@ export interface DashboardSummary {
 }
 
 export async function getDashboardSummary(): Promise<DashboardSummary> {
-  const response = await fetch(`${apiBaseUrl}/v1/dashboard/summary`);
+  const response = await fetch(`${apiBaseUrl}/v1/dashboard/summary`, { headers: authHeaders });
   const payload = await response.json();
   if (!response.ok) {
     throw new Error(payload?.message ?? "Failed to load dashboard");
@@ -41,7 +43,7 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
 export async function createDemoOrder(amount: number): Promise<Order> {
   const response = await fetch(`${apiBaseUrl}/v1/orders`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { ...authHeaders, "content-type": "application/json" },
     body: JSON.stringify({
       amount,
       currency: "USDC",
@@ -79,7 +81,7 @@ export async function resolveDispute(input: ResolveDisputeInput): Promise<Disput
 async function post<T>(path: string, body: unknown): Promise<T> {
   const response = await fetch(`${apiBaseUrl}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { ...authHeaders, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
   const payload = await response.json();

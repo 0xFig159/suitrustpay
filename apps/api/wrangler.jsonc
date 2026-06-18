@@ -1,0 +1,7 @@
+{
+  "name": "suitrustpay-api",
+  "main": "dist/index.js",
+  "compatibility_date": "2026-06-17",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true }
+}

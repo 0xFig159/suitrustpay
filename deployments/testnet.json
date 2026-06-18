@@ -10,6 +10,8 @@
   "publisher": "0x366c943c11a541396fe586f8179a6fd1c237064b9bfd44cb7efd7255dad91314",
   "protocolConfigObjectId": "0xc157aa52e56e8cb4c6bf685d0efe20266f3a1c424d241cbb5961d504540cfb9a",
   "protocolConfigInitialSharedVersion": "867882420",
+  "blacklistObjectId": "",
+  "blacklistInitialSharedVersion": "",
   "adminCapObjectId": "0xfd1cb54cfdec203b007b5ddf77a0c15a5322634ee11240785d614d275823cda0",
   "upgradeCapObjectId": "0x10e32dcc6ab66101e80fd659a7ee37857d6b1b22aaab445739c09107959808d2",
   "defaultSettlementCoinType": "0x2::sui::SUI",

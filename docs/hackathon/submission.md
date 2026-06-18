@@ -2,11 +2,11 @@
 
 ## One-Liner
 
-SuiTrustPay is an on-chain trusted commerce protocol that combines escrow, DAO-style dispute resolution, Walrus evidence records, and universal settlement on Sui.
+SuiTrustPay is a multi-asset Sui commerce platform that combines DEX-routed checkout, USDC settlement, on-chain escrow, DAO-style dispute resolution, Walrus evidence records, and merchant operations tooling.
 
 ## Short Description
 
-SuiTrustPay upgrades crypto checkout from a simple payment gateway into a trusted commerce layer. Buyers pay through a hosted checkout, funds are locked in an on-chain escrow object, and each order has a protection window before settlement. If something goes wrong, the buyer can open a refund proposal, attach Walrus evidence references, and route the dispute through a transparent jury workflow.
+SuiTrustPay upgrades crypto checkout from a simple transfer button into trusted commerce infrastructure. Buyers can pay with supported Sui ecosystem assets, the checkout routes payment value toward USDC settlement, funds are locked in an on-chain escrow object, and each order has a protection window before merchant release. If something goes wrong, the buyer can open a refund proposal, attach Walrus evidence references, and route the dispute through a transparent jury workflow.
 
 Merchants still get a Stripe-like developer experience: create an order through an SDK or API, send the buyer to hosted checkout, track orders in a dashboard, and receive webhooks. Under the hood, Sui object ownership and Move state transitions make the payment, escrow, dispute, evidence, and reputation surfaces auditable.
 
@@ -19,7 +19,7 @@ SuiTrustPay builds real payment rails for Sui commerce:
 - hosted checkout
 - wallet execution on Sui testnet
 - on-chain escrow custody
-- settlement abstractions
+- DEX-routed settlement abstractions
 - merchant SDK/API
 - dashboard and webhook projection
 
@@ -42,10 +42,11 @@ For buyers, paying a merchant on-chain usually means immediate finality with lim
 
 SuiTrustPay provides a commerce protocol with four layers:
 
-1. **Universal Checkout**: merchants create orders through API/SDK and buyers pay through a hosted checkout.
-2. **On-Chain Escrow**: payment is locked in a Move `Escrow<T>` object instead of going directly to the merchant.
-3. **Dispute Court**: buyers can open refund proposals, submit Walrus evidence references, and enter a jury voting workflow.
-4. **Reputation Layer**: merchant, buyer, and juror profiles expose public commerce reputation.
+1. **Multi-Asset Checkout**: merchants create orders through API/SDK and buyers pay through a hosted checkout with Sui assets such as SUI, USDC, WAL, CETUS, DEEP, and NS.
+2. **DEX Settlement Layer**: quotes and execution plans route non-USDC input assets toward merchant-denominated USDC settlement.
+3. **On-Chain Escrow**: settlement is locked in a Move `Escrow<T>` object instead of going directly to the merchant.
+4. **Dispute Court**: buyers can open refund proposals, submit Walrus evidence references, and enter a jury voting workflow.
+5. **Reputation Layer**: merchant, buyer, and juror profiles expose public commerce reputation.
 
 ## What Is Built
 
@@ -57,6 +58,7 @@ Implemented objects:
 
 - `Order`
 - `Escrow<T>`
+- `Blacklist`
 - `Dispute`
 - `Evidence`
 - `MerchantProfile`
@@ -65,14 +67,17 @@ Implemented objects:
 
 Implemented protocol transitions:
 
-- create order
-- lock escrow with a real `Coin<T>`
+- create order with external ID bridging
+- lock escrow with blacklist guard and Coin<T> custody
 - release escrow after protection window
+- admin add/remove blacklist
 - open dispute
 - submit evidence metadata
 - start voting
 - cast votes
 - resolve dispute and return settlement coin to buyer or merchant path
+
+Protocol emits eight structured events (`OrderCreated`, `EscrowLocked`, `EscrowReleased`, `DisputeOpened`, `EvidenceSubmitted`, `VotingStarted`, `VoteCast`, `DisputeResolved`) with `external_id` fields. Off-chain consumers match events to API-created orders by `external_id` without maintaining a join table.
 
 ### Chain Builder
 
@@ -80,6 +85,7 @@ Located in `packages/chain`.
 
 Builds a real Sui `Transaction` JSON containing:
 
+- DEX-routed quote and execution-plan metadata for token-to-USDC settlement
 - `trust_protocol::create_order`
 - `SplitCoins`
 - `trust_protocol::lock_escrow<0x2::sui::SUI>`
@@ -99,9 +105,19 @@ Implemented endpoints:
 - `POST /v1/quotes`
 - `POST /v1/payments/intent`
 - `POST /v1/payments/confirm`
+- `GET /v1/payments`
+- `GET /v1/escrows`
 - `POST /v1/disputes`
 - `GET /v1/disputes`
+- `POST /v1/walrus/upload`
 - `POST /v1/evidence`
+- `POST /v1/disputes/start-voting`
+- `POST /v1/disputes/vote`
+- `POST /v1/disputes/resolve`
+- `POST /v1/blacklist`
+- `DELETE /v1/blacklist`
+- `GET /v1/blacklist`
+- `GET /v1/webhooks/events`
 - `GET /v1/checkout/config`
 - `GET /v1/dashboard/summary`
 
@@ -115,17 +131,18 @@ Located in:
 Checkout supports:
 
 - Sui wallet connect
-- token selection
-- quote preview
+- multi-asset token selection
+- DEX route quote preview
+- slippage, minimum output, and settlement preview
 - PTB preview
 - real testnet wallet signing/execution through dapp-kit
 - escrow confirmation with digest
 
 Dashboard supports:
 
-- order list
-- escrow projection
-- dispute projection
+- multi-asset payment routing ledger
+- escrow operations and TVL projection
+- dispute/refund operations
 - reputation panel
 - webhook event projection
 - API key and settlement wallet panels
@@ -141,13 +158,25 @@ import { SuiTrustPay } from "@suitrustpay/sdk";
 
 const trustpay = new SuiTrustPay({
   apiKey: "sk_test_xxx",
-  baseUrl: "http://localhost:8791",
+  environment: "testnet",
 });
 
-const order = await trustpay.orders.create({
-  amount: 10,
+const session = await trustpay.checkout.createSession({
+  amount: 49,
   currency: "USDC",
   protectionWindow: "24h",
+});
+
+const quote = await trustpay.quotes.create({
+  orderId: session.order.id,
+  inputToken: "WAL",
+  slippageBps: 50,
+});
+
+const intent = await trustpay.payments.createIntent({
+  orderId: session.order.id,
+  inputToken: quote.inputToken,
+  slippageBps: quote.slippageBps,
 });
 ```
 
@@ -166,12 +195,15 @@ Merchant Site
   -> SDK/API
   -> Hosted Checkout
   -> Sui Wallet
+  -> DEX Route / USDC Settlement Plan
   -> Sui Move Protocol
       -> Order Registry
       -> Escrow Vault
+      -> Blacklist (shared)
       -> Dispute Court
       -> Evidence Registry
       -> Reputation Profiles
+  -> Event Poller (cursor-driven, queryEvents)
   -> API Projection / Dashboard / Webhooks
 ```
 
@@ -205,12 +237,13 @@ This keeps the chain state compact while preserving verifiability.
 2. Create a protected order from the dashboard or API.
 3. Open hosted checkout.
 4. Connect Sui testnet wallet.
-5. Select `SUI`.
-6. Generate quote and PTB.
-7. Sign and execute transaction.
-8. Show order moved into escrow.
-9. Open dashboard and show escrow/order/webhook projection.
-10. Show Move package and testnet deployment metadata.
+5. Select a non-USDC input asset such as `WAL` or `SUI`.
+6. Show DEX route, minimum USDC output, slippage, price impact, and escrow protection window.
+7. Generate the payment intent and PTB preview.
+8. Sign and execute transaction.
+9. Show order moved into escrow.
+10. Open dashboard and show payment routing, escrow TVL, dispute queue, webhook, and reconciliation projection.
+11. Show Move package and testnet deployment metadata.
 
 ## What Makes It Different
 
@@ -219,18 +252,22 @@ Most crypto checkout products optimize for payment acceptance. SuiTrustPay optim
 - buyer protection
 - merchant protection
 - on-chain escrow
+- on-chain blacklist (shared across all merchants)
+- event-driven status projection (no indexer required)
 - dispute evidence
 - jury resolution
 - public reputation
-- developer-friendly checkout and SDK
+- DEX-routed multi-asset settlement
+- developer-friendly checkout, dashboard, webhooks, and SDK
 
 ## Current Limitations
 
-- Testnet demo settlement uses SUI as a stand-in settlement coin for immediate execution.
-- Real USDC settlement requires configuring a USDC coin type/object and connecting the swap leg.
-- Gasless sponsored transactions are designed but not yet implemented with a production sponsor signer.
-- API persistence is currently an in-memory projection; production should use Postgres plus an indexer.
-- Walrus upload helper is represented by schema and evidence objects; full upload UI/service is next.
+- Testnet execution can use SUI as a stand-in settlement coin for immediate judge execution.
+- Production USDC settlement requires configuring a USDC coin type/object and connecting the live DEX swap leg.
+- DEX quotes are structured behind a provider abstraction. The hackathon default uses a deterministic mock provider; an optional Aftermath adapter can be enabled with `DEX_PROVIDER=aftermath` after installing the SDK and configuring supported testnet coin types.
+- API projection is persisted in SQLite at `.suitrustpay/testnet.sqlite` by default for local judging.
+- Evidence content can be uploaded to the public Walrus testnet publisher through `POST /v1/walrus/upload`, then attached to disputes through `POST /v1/evidence`.
+- Event poller uses cursor-driven polling (`queryEvents`) instead of streaming; Sui `subscribeEvent` is deprecated. GraphQL subscriptions are planned for a future release.
 
 ## Roadmap
 
@@ -239,12 +276,12 @@ Most crypto checkout products optimize for payment acceptance. SuiTrustPay optim
 - Add hosted deployment for API and frontends.
 - Add real Walrus upload helper.
 - Add indexer for Move events.
-- Add USDC settlement coin configuration.
+- Add live DEX quote provider and USDC settlement coin configuration.
 
 ### Next 1-2 Months
 
-- Add sponsor transaction service.
-- Add Aftermath swap integration.
+- Add swap execution provider integrations.
+- Add sponsor transaction service where appropriate for merchant-paid execution.
 - Add dispute jury randomization.
 - Add merchant onboarding and API key management.
 

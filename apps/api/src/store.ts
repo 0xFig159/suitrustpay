@@ -1,8 +1,8 @@
+import { Database } from "bun:sqlite";
 import {
   createId,
-  type ConfirmPaymentInput,
-  type CreateDisputeInput,
   type CastVoteInput,
+  type CreateDisputeInput,
   type Dispute,
   type Escrow,
   type Evidence,
@@ -12,10 +12,11 @@ import {
   type Quote,
   type ReputationProfile,
   type ResolveDisputeInput,
-  type SubmitEvidenceInput,
   type StartVotingInput,
+  type SubmitEvidenceInput,
   type WebhookEvent,
 } from "@suitrustpay/shared";
+import { getEventPoller } from "./event-poller";
 
 const checkoutBaseUrl = process.env.CHECKOUT_BASE_URL ?? "http://localhost:5173";
 
@@ -27,19 +28,21 @@ export const seedMerchant: Merchant = {
   apiKeyPreview: "sk_live_...demo",
 };
 
-const orders = new Map<string, Order>();
 const quotes = new Map<string, Quote>();
-const payments = new Map<string, Payment>();
-const escrows = new Map<string, Escrow>();
-const disputes = new Map<string, Dispute>();
-const webhooks = new Map<string, WebhookEvent>();
+const blacklistedAddresses = new Set<string>();
 
-const protectionDurationsMs = {
+const persistenceMode = process.env.SUITRUSTPAY_PERSISTENCE ?? "sqlite";
+const databasePath = process.env.SUITRUSTPAY_DB_PATH ?? ".suitrustpay/testnet.sqlite";
+const database = persistenceMode === "sqlite" ? openDatabase(databasePath) : undefined;
+
+const protectionDurationsMs: Record<string, number> = {
   "15m": 15 * 60 * 1000,
   "1h": 60 * 60 * 1000,
   "24h": 24 * 60 * 60 * 1000,
   "72h": 72 * 60 * 60 * 1000,
 };
+
+// ---- Order creation (inserts into EventPoller projection) ----
 
 export function createOrder(input: {
   amount: number;
@@ -63,29 +66,28 @@ export function createOrder(input: {
     createdAt: now.toISOString(),
     metadata: input.metadata,
   };
-  orders.set(id, order);
+
+  const poller = getEventPoller();
+  if (poller) {
+    poller.projection.insertOrder(order);
+  }
+
+  persistState();
   return order;
 }
 
-export function listOrders(): Order[] {
-  return [...orders.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-}
-
-export function getOrder(id: string): Order | undefined {
-  return orders.get(id);
-}
-
-export function updateOrder(order: Order): Order {
-  orders.set(order.id, order);
-  return order;
-}
+// ---- Quotes (off-chain) ----
 
 export function saveQuote(quote: Quote): Quote {
   quotes.set(quote.id, quote);
   const order = getOrder(quote.orderId);
   if (order) {
-    updateOrder({ ...order, quoteId: quote.id });
+    const poller = getEventPoller();
+    if (poller) {
+      poller.projection.orders.set(order.id, { ...order, quoteId: quote.id });
+    }
   }
+  persistState();
   return quote;
 }
 
@@ -93,24 +95,51 @@ export function getQuote(id: string): Quote | undefined {
   return quotes.get(id);
 }
 
+// ---- Projection accessors (delegate to EventPoller) ----
+
+function requireProjection() {
+  const poller = getEventPoller();
+  if (!poller) throw new Error("EventPoller not initialized");
+  return poller.projection;
+}
+
+export function getOrder(id: string): Order | undefined {
+  const poller = getEventPoller();
+  if (!poller) return undefined;
+  return poller.projection.getOrderById(id);
+}
+
+export function listOrders(): Order[] {
+  try { return requireProjection().listOrders(); } catch { return []; }
+}
+
 export function listPayments(): Payment[] {
-  return [...payments.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  try { return requireProjection().listPayments(); } catch { return []; }
 }
 
 export function listEscrows(): Escrow[] {
-  return [...escrows.values()].sort((a, b) => b.releaseTime.localeCompare(a.releaseTime));
+  try { return requireProjection().listEscrows(); } catch { return []; }
 }
 
 export function listDisputes(): Dispute[] {
-  return [...disputes.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  try { return requireProjection().listDisputes(); } catch { return []; }
 }
 
-export function confirmPayment(input: ConfirmPaymentInput, quote: Quote): Payment {
-  const order = getOrder(input.orderId);
-  if (!order) {
-    throw new Error("Order not found");
-  }
+export function listWebhookEvents(): WebhookEvent[] {
+  try { return requireProjection().listWebhookEvents(); } catch { return []; }
+}
 
+export function listReputationProfiles(): ReputationProfile[] {
+  try { return requireProjection().listReputationProfiles(); } catch { return []; }
+}
+
+// ---- Stub mutators (existing API shape kept, on-chain PTB should drive state) ----
+
+export function confirmPayment(
+  input: { orderId: string; quoteId: string; payer: string; txDigest?: string },
+  quote: Quote,
+): Payment {
+  // Legacy stub: returns a mock payment. Real state comes from on-chain EscrowLocked events.
   const payment: Payment = {
     id: createId("pay"),
     orderId: input.orderId,
@@ -121,26 +150,6 @@ export function confirmPayment(input: ConfirmPaymentInput, quote: Quote): Paymen
     payer: input.payer,
     createdAt: new Date().toISOString(),
   };
-
-  payments.set(payment.id, payment);
-  const escrow: Escrow = {
-    id: createId("esc"),
-    orderId: order.id,
-    amountUsdc: quote.targetAmount,
-    buyer: input.payer,
-    merchant: seedMerchant.walletAddress,
-    status: "locked",
-    releaseTime: order.protectionDeadline,
-  };
-  escrows.set(escrow.id, escrow);
-  updateOrder({
-    ...order,
-    status: "escrowed",
-    txDigest: payment.txDigest,
-    quoteId: quote.id,
-    escrowId: escrow.id,
-  });
-  saveWebhookEvent("order.escrowed", order.id, order.amount);
   return payment;
 }
 
@@ -168,20 +177,30 @@ export function createDispute(input: CreateDisputeInput): Dispute {
         role: "merchant" as const,
         reputationScore: 78 - index,
       })),
-      { address: "0xneutral_juror_1", role: "neutral", reputationScore: 91 },
+      { address: "0xneutral_juror_1", role: "neutral" as const, reputationScore: 91 },
     ],
     evidence: [],
     createdAt: new Date().toISOString(),
   };
-  disputes.set(dispute.id, dispute);
-  escrows.set(order.escrowId, { ...escrows.get(order.escrowId)!, status: "disputed" });
-  updateOrder({ ...order, status: "disputed" });
-  saveWebhookEvent("order.disputed", order.id, order.amount);
+
+  const poller = getEventPoller();
+  if (poller) {
+    poller.projection.insertDispute(dispute);
+    poller.projection.orders.set(order.id, { ...order, status: "disputed" });
+    if (order.escrowId) {
+      const escrow = poller.projection.escrows.get(order.escrowId);
+      if (escrow) {
+        poller.projection.escrows.set(order.escrowId, { ...escrow, status: "disputed" });
+      }
+    }
+  }
+
   return dispute;
 }
 
 export function submitEvidence(input: SubmitEvidenceInput): Evidence {
-  const dispute = disputes.get(input.disputeId);
+  const poller = getEventPoller();
+  const dispute = poller?.projection.disputes.get(input.disputeId);
   if (!dispute) {
     throw new Error("Dispute not found");
   }
@@ -195,66 +214,58 @@ export function submitEvidence(input: SubmitEvidenceInput): Evidence {
     accepted: true,
     createdAt: new Date().toISOString(),
   };
-  disputes.set(dispute.id, { ...dispute, evidence: [...dispute.evidence, evidence] });
+  poller!.projection.disputes.set(dispute.id, { ...dispute, evidence: [...dispute.evidence, evidence] });
   return evidence;
 }
 
 export function startVoting(input: StartVotingInput): Dispute {
-  const dispute = disputes.get(input.disputeId);
-  if (!dispute) {
-    throw new Error("Dispute not found");
-  }
-  if (dispute.status !== "evidence") {
-    throw new Error(`Dispute is ${dispute.status}`);
-  }
+  const poller = getEventPoller();
+  const dispute = poller?.projection.disputes.get(input.disputeId);
+  if (!dispute) throw new Error("Dispute not found");
+  if (dispute.status !== "evidence") throw new Error(`Dispute is ${dispute.status}`);
   const updated = { ...dispute, status: "voting" as const };
-  disputes.set(dispute.id, updated);
+  poller!.projection.disputes.set(dispute.id, updated);
   return updated;
 }
 
 export function castVote(input: CastVoteInput): Dispute {
-  const dispute = disputes.get(input.disputeId);
-  if (!dispute) {
-    throw new Error("Dispute not found");
-  }
-  if (dispute.status !== "voting") {
-    throw new Error(`Dispute is ${dispute.status}`);
-  }
-  if (!dispute.jury.some((juror) => juror.address === input.juror)) {
-    throw new Error("Juror is not assigned to this dispute");
-  }
+  const poller = getEventPoller();
+  const dispute = poller?.projection.disputes.get(input.disputeId);
+  if (!dispute) throw new Error("Dispute not found");
+  if (dispute.status !== "voting") throw new Error(`Dispute is ${dispute.status}`);
+  if (!dispute.jury.some((j) => j.address === input.juror)) throw new Error("Juror is not assigned to this dispute");
   const updated = {
     ...dispute,
     refundVotes: dispute.refundVotes + (input.vote === "refund" ? 1 : 0),
     merchantVotes: dispute.merchantVotes + (input.vote === "merchant" ? 1 : 0),
   };
-  disputes.set(dispute.id, updated);
+  poller!.projection.disputes.set(dispute.id, updated);
   return updated;
 }
 
 export function resolveDispute(input: ResolveDisputeInput): Dispute {
-  const dispute = disputes.get(input.disputeId);
-  if (!dispute) {
-    throw new Error("Dispute not found");
-  }
-  if (dispute.status !== "voting") {
-    throw new Error(`Dispute is ${dispute.status}`);
-  }
+  const poller = getEventPoller();
+  const dispute = poller?.projection.disputes.get(input.disputeId);
+  if (!dispute) throw new Error("Dispute not found");
+  if (dispute.status !== "voting") throw new Error(`Dispute is ${dispute.status}`);
   const order = getOrder(dispute.orderId);
-  if (!order?.escrowId) {
-    throw new Error("Escrowed order not found");
-  }
+  if (!order?.escrowId) throw new Error("Escrowed order not found");
   const refundWins = dispute.refundVotes > dispute.merchantVotes;
   const updated = { ...dispute, status: "resolved" as const };
-  disputes.set(dispute.id, updated);
-  escrows.set(order.escrowId, {
-    ...escrows.get(order.escrowId)!,
-    status: refundWins ? "refunded" : "released",
-  });
-  updateOrder({ ...order, status: refundWins ? "refunded" : "released" });
-  saveWebhookEvent(refundWins ? "order.refunded" : "order.released", order.id, order.amount);
+  poller!.projection.disputes.set(dispute.id, updated);
+
+  const escrow = poller!.projection.escrows.get(order.escrowId);
+  if (escrow) {
+    poller!.projection.escrows.set(order.escrowId, {
+      ...escrow,
+      status: refundWins ? "refunded" : "released",
+    });
+  }
+  poller!.projection.orders.set(order.id, { ...order, status: refundWins ? "refunded" : "released" });
   return updated;
 }
+
+// ---- Testnet DAO case (inserts directly into projection) ----
 
 export function createTestnetDaoCase(): Dispute {
   const order = createOrder({
@@ -262,6 +273,10 @@ export function createTestnetDaoCase(): Dispute {
     protectionWindow: "15m",
     metadata: { source: "dao-court", caseType: "testnet-dispute" },
   });
+
+  const poller = getEventPoller();
+  if (!poller) throw new Error("EventPoller not initialized");
+
   const payment: Payment = {
     id: createId("pay"),
     orderId: order.id,
@@ -281,15 +296,16 @@ export function createTestnetDaoCase(): Dispute {
     status: "disputed",
     releaseTime: order.protectionDeadline,
   };
-  payments.set(payment.id, payment);
-  escrows.set(escrow.id, escrow);
-  updateOrder({
+
+  poller.projection.insertPayment(payment);
+  poller.projection.insertEscrow(escrow);
+  poller.projection.orders.set(order.id, {
     ...order,
     status: "escrowed",
     txDigest: payment.txDigest,
     escrowId: escrow.id,
   });
-  saveWebhookEvent("order.escrowed", order.id, order.amount);
+
   return createDispute({
     orderId: order.id,
     buyer: payment.payer,
@@ -297,61 +313,61 @@ export function createTestnetDaoCase(): Dispute {
   });
 }
 
-export function listReputationProfiles(): ReputationProfile[] {
-  return [
-    {
-      owner: seedMerchant.walletAddress,
-      role: "merchant",
-      stake: "2500",
-      totalOrders: orders.size,
-      refundRate: 3.2,
-      reputationScore: 94,
-    },
-    {
-      owner: "0xcheckout_demo_payer",
-      role: "buyer",
-      stake: "0",
-      totalOrders: payments.size,
-      refundRate: 0,
-      reputationScore: 88,
-    },
-    {
-      owner: "0xneutral_juror_1",
-      role: "juror",
-      stake: "500",
-      totalOrders: 41,
-      refundRate: 0,
-      majorityRate: 92,
-      reputationScore: 91,
-    },
-  ];
+// ---- Blacklist ----
+
+export function isBlacklisted(address: string): boolean {
+  return blacklistedAddresses.has(address);
 }
 
-export function saveWebhookEvent(type: WebhookEvent["type"], orderId: string, amount: string): WebhookEvent {
-  const payload = `${type}:${orderId}:${amount}:USDC`;
-  const event: WebhookEvent = {
-    id: createId("evt"),
-    type,
-    orderId,
-    amount,
-    currency: "USDC",
-    signature: signWebhookPayload(payload),
-    delivered: false,
-    createdAt: new Date().toISOString(),
+export function addToBlacklist(address: string): void {
+  blacklistedAddresses.add(address);
+  persistState();
+}
+
+export function removeFromBlacklist(address: string): boolean {
+  const removed = blacklistedAddresses.delete(address);
+  persistState();
+  return removed;
+}
+
+export function listBlacklisted(): string[] {
+  return [...blacklistedAddresses].sort();
+}
+
+// ---- Persistence (quotes + blacklist only) ----
+
+function openDatabase(path: string): Database {
+  const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".";
+  if (dir && dir !== ".") {
+    const fs = require("node:fs") as typeof import("node:fs");
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const db = new Database(path);
+  db.exec("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  return db;
+}
+
+function persistState(): void {
+  if (!database) return;
+  const snapshot = JSON.stringify({
+    quotes: [...quotes.values()],
+    blacklistedAddresses: [...blacklistedAddresses],
+  });
+  database.query("INSERT OR REPLACE INTO kv (key, value) VALUES ('state', ?)").run(snapshot);
+}
+
+function loadState(): void {
+  if (!database) return;
+  const row = database.query("SELECT value FROM kv WHERE key = 'state'").get() as { value?: string } | null;
+  if (!row?.value) return;
+  const snapshot = JSON.parse(row.value) as {
+    quotes: Quote[];
+    blacklistedAddresses: string[];
   };
-  webhooks.set(event.id, event);
-  return event;
+  for (const q of snapshot.quotes ?? []) quotes.set(q.id, q);
+  for (const addr of snapshot.blacklistedAddresses ?? []) blacklistedAddresses.add(addr);
 }
 
-export function listWebhookEvents(): WebhookEvent[] {
-  return [...webhooks.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-}
+// ---- Module initialization ----
 
-function signWebhookPayload(payload: string): string {
-  const secret = process.env.WEBHOOK_SECRET ?? "dev_webhook_secret";
-  const data = new TextEncoder().encode(`${payload}:${secret}`);
-  return Array.from(new Bun.CryptoHasher("sha256").update(data).digest("hex")).join("");
-}
-
-createOrder({ amount: 10, protectionWindow: "15m", metadata: { plan: "ai-api" } });
-createOrder({ amount: 49, protectionWindow: "24h", metadata: { plan: "saas" } });
+loadState();

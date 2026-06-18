@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@hono/zod-validator": "^0.7.5",
+    "@mysten/sui": "^1.45.0",
     "@suitrustpay/chain": "workspace:*",
     "@suitrustpay/shared": "workspace:*",
     "hono": "^4.10.7"
